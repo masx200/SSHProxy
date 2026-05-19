@@ -1,7 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex as TokioMutex;
 
 use russh::client;
+use russh::kex;
 
 use crate::db::repository::{AuthType, ServerConfig};
 use crate::error::{AppError, AppResult};
@@ -59,7 +61,41 @@ impl SshClient {
             self.disconnect_internal(&mut session_guard).await?;
         }
 
+        // Build KEX algorithm list:
+        // - Start with safe modern algorithms
+        // - Append older DH groups (group14-sha1, group1-sha1) for VPS compatibility
+        let kex_list: Vec<kex::Name> = vec![
+            kex::CURVE25519,
+            kex::CURVE25519_PRE_RFC_8731,
+            kex::DH_G16_SHA512,
+            kex::DH_G14_SHA256,
+            kex::EXTENSION_SUPPORT_AS_CLIENT,
+            kex::EXTENSION_SUPPORT_AS_SERVER,
+            kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+            kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+            // Older DH groups for VPS compatibility (some VPS only support these)
+            kex::DH_G14_SHA1,
+            kex::DH_G1_SHA1,
+        ];
+
+        let preferred = russh::Preferred {
+            kex: std::borrow::Cow::Owned(kex_list),
+            ..russh::Preferred::DEFAULT
+        };
+
         let config = Arc::new(client::Config {
+            // 2MB window for high-throughput proxy forwarding
+            window_size: 2_097_152,
+            // 64KB max packet size (default 32KB is too small for SOCKS5)
+            maximum_packet_size: 65_536,
+            // Send SSH keepalive every 15s to prevent VPS from dropping idle connections
+            keepalive_interval: Some(Duration::from_secs(15)),
+            // Close connection after 5min of inactivity
+            inactivity_timeout: Some(Duration::from_secs(300)),
+            // Max unresponsive keepalives before disconnect (default 3 is fine)
+            keepalive_max: 3,
+            // Apply extended algorithm preferences
+            preferred,
             ..Default::default()
         });
 

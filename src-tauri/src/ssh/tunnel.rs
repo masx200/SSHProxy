@@ -1,12 +1,9 @@
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use crate::error::AppError;
 use crate::service::traffic_stats::TrafficCounter;
 use crate::ssh::client::SshClient;
-
-/// Buffer size for data forwarding (64KB for better throughput).
-const BUFFER_SIZE: usize = 65536;
 
 /// Information about a proxy connection to forward through SSH.
 #[derive(Debug, Clone)]
@@ -17,14 +14,11 @@ pub struct TunnelConfig {
 
 /// Handle bidirectional data forwarding between a local TCP stream and an SSH channel.
 ///
-/// Strategy: Convert the russh `Channel` into a `ChannelStream` (AsyncRead + AsyncWrite),
-/// then use `tokio::io::split()` to get independent read/write halves.
-/// Run upload and download as two concurrent tasks using `tokio::io::copy()`.
+/// Uses `tokio::io::copy` for highly optimized, vectored I/O data transfer.
+/// Two concurrent tasks handle upload and download directions independently.
 ///
-/// This is the idiomatic, zero-data-loss approach because:
-/// - The read and write halves are completely independent (no `select!` cancellation)
-/// - `tokio::io::copy()` is highly optimized
-/// - Each direction runs in its own task with its own buffer
+/// This replaces the manual read/write loop with tokio's optimized implementation
+/// which handles buffering, vectored I/O, and EOF detection efficiently.
 pub async fn forward_connection(
     ssh_client: &SshClient,
     local_stream: TcpStream,
@@ -58,69 +52,83 @@ pub async fn forward_connection(
     // Convert Channel → ChannelStream (AsyncRead + AsyncWrite)
     let channel_stream = channel.into_stream();
 
-    // Split both streams into independent read/write halves
+    // Split both streams into independent read/write halves.
+    // Each half can be used independently in separate tokio tasks.
     let (mut local_read, mut local_write) = tokio::io::split(local_stream);
     let (mut channel_read, mut channel_write) = tokio::io::split(channel_stream);
 
-    // Spawn two concurrent forwarding tasks
+    // Clone traffic counter for each task
     let upload_traffic = traffic_counter.clone();
     let download_traffic = traffic_counter.clone();
 
-    // Upload: local_read → channel_write (browser → SSH → remote)
+    // Upload task: local_read → channel_write (browser → SSH → remote)
+    // Uses tokio::io::copy which is highly optimized with internal 64KB buffer
     let upload_handle = tokio::spawn(async move {
-        let mut buf = vec![0u8; BUFFER_SIZE];
-        loop {
-            match local_read.read(&mut buf).await {
-                Ok(0) => {
-                    // Local stream EOF — shutdown the write side of the channel
-                    let _ = channel_write.shutdown().await;
-                    break;
-                }
-                Ok(n) => {
-                    upload_traffic.record_upload(n as u64);
-                    if let Err(e) = channel_write.write_all(&buf[..n]).await {
-                        tracing::debug!("SSH channel write error: {}", e);
-                        break;
-                    }
-                }
-                Err(e) => {
-                    tracing::debug!("Local stream read error: {}", e);
-                    break;
+        match tokio::io::copy(&mut local_read, &mut channel_write).await {
+            Ok(total_bytes) => {
+                upload_traffic.record_upload(total_bytes);
+                // Shutdown write side of channel to signal EOF to remote
+                let _ = channel_write.shutdown().await;
+                tracing::debug!(%total_bytes, "Upload copy completed");
+                Ok(())
+            }
+            Err(e) => {
+                tracing::debug!("Upload copy error: {}", e);
+                // Don't treat connection reset as a hard error
+                if !is_connection_error(&e) {
+                    Err(AppError::Ssh(format!("Upload copy failed: {}", e)))
+                } else {
+                    Ok(())
                 }
             }
         }
     });
 
-    // Download: channel_read → local_write (remote → SSH → browser)
+    // Download task: channel_read → local_write (remote → SSH → browser)
     let download_handle = tokio::spawn(async move {
-        let mut buf = vec![0u8; BUFFER_SIZE];
-        loop {
-            match channel_read.read(&mut buf).await {
-                Ok(0) => {
-                    // Channel EOF — shutdown the write side of the local stream
-                    let _ = local_write.shutdown().await;
-                    break;
-                }
-                Ok(n) => {
-                    download_traffic.record_download(n as u64);
-                    if let Err(e) = local_write.write_all(&buf[..n]).await {
-                        tracing::debug!("Local stream write error: {}", e);
-                        break;
-                    }
-                }
-                Err(e) => {
-                    tracing::debug!("SSH channel read error: {}", e);
-                    break;
+        match tokio::io::copy(&mut channel_read, &mut local_write).await {
+            Ok(total_bytes) => {
+                download_traffic.record_download(total_bytes);
+                // Shutdown write side of local stream to signal EOF to browser
+                let _ = local_write.shutdown().await;
+                tracing::debug!(%total_bytes, "Download copy completed");
+                Ok(())
+            }
+            Err(e) => {
+                tracing::debug!("Download copy error: {}", e);
+                if !is_connection_error(&e) {
+                    Err(AppError::Ssh(format!("Download copy failed: {}", e)))
+                } else {
+                    Ok(())
                 }
             }
         }
     });
 
-    // Wait for both tasks to finish
-    let _ = upload_handle.await;
-    let _ = download_handle.await;
+    // Wait for both tasks to finish (either successfully or with error)
+    let upload_result = upload_handle.await;
+    let download_result = download_handle.await;
+
+    // Log any task errors
+    if let Ok(Err(e)) = upload_result {
+        tracing::warn!("Upload task failed: {}", e);
+    }
+    if let Ok(Err(e)) = download_result {
+        tracing::warn!("Download task failed: {}", e);
+    }
 
     traffic_counter.connection_closed();
 
     Ok(())
+}
+
+/// Check if an I/O error is a "normal" connection termination.
+/// These don't need to be reported as errors to the caller.
+fn is_connection_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::UnexpectedEof
+    )
 }
