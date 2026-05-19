@@ -24,10 +24,17 @@ export function useStartProxy() {
 
 /** Stop a proxy connection for a server. */
 export function useStopProxy() {
+  const removeProxyState = useProxyStore((s) => s.removeProxyState);
   return useMutation({
     mutationFn: stopProxy,
     onError: (error) => {
       console.error("[useStopProxy] Failed to stop proxy:", error);
+    },
+    onSuccess: (_data, serverId) => {
+      console.log("[useStopProxy] Proxy stopped successfully, serverId:", serverId);
+      // Proactively clean up proxy store so UI updates immediately,
+      // even if the Rust event hasn't arrived yet
+      removeProxyState(serverId);
     },
   });
 }

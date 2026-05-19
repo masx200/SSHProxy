@@ -30,7 +30,13 @@ pub async fn start_proxy(
 /// Stop a proxy for the given server.
 #[tauri::command]
 pub async fn stop_proxy(proxy_mgr: State<'_, ProxyMgr>, server_id: u64) -> AppResult<()> {
-    proxy_mgr.stop_proxy(server_id).await
+    tracing::info!(server_id, "stop_proxy command received");
+    let result = proxy_mgr.stop_proxy(server_id).await;
+    match &result {
+        Ok(()) => tracing::info!(server_id, "stop_proxy command succeeded"),
+        Err(e) => tracing::error!(server_id, error = %e, "stop_proxy command failed"),
+    }
+    result
 }
 
 /// Stop all running proxies.

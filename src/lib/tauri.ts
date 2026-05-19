@@ -42,7 +42,15 @@ export async function startProxy(serverId: number) {
 }
 
 export async function stopProxy(serverId: number) {
-  return invoke<void>("stop_proxy", { serverId });
+  console.log("[tauri] stopProxy called with serverId:", serverId);
+  try {
+    const result = await invoke<void>("stop_proxy", { serverId });
+    console.log("[tauri] stopProxy success:", result);
+    return result;
+  } catch (e) {
+    console.error("[tauri] stopProxy error:", e);
+    throw e;
+  }
 }
 
 export async function stopAllProxies() {
