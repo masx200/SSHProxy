@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::collections::HashMap;
+use std::time::Duration;
 use tauri::State;
 
 use crate::error::{AppError, AppResult};
@@ -28,15 +29,31 @@ pub async fn start_proxy(
 }
 
 /// Stop a proxy for the given server.
+/// Includes a 5-second timeout to prevent the command from hanging indefinitely.
 #[tauri::command]
 pub async fn stop_proxy(proxy_mgr: State<'_, ProxyMgr>, server_id: u64) -> AppResult<()> {
     tracing::info!(server_id, "stop_proxy command received");
-    let result = proxy_mgr.stop_proxy(server_id).await;
-    match &result {
-        Ok(()) => tracing::info!(server_id, "stop_proxy command succeeded"),
-        Err(e) => tracing::error!(server_id, error = %e, "stop_proxy command failed"),
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        proxy_mgr.stop_proxy(server_id),
+    )
+    .await;
+
+    match result {
+        Ok(Ok(())) => {
+            tracing::info!(server_id, "stop_proxy command succeeded");
+            Ok(())
+        }
+        Ok(Err(e)) => {
+            tracing::error!(server_id, error = %e, "stop_proxy command failed");
+            Err(e)
+        }
+        Err(_) => {
+            tracing::error!(server_id, "stop_proxy command timed out after 5s");
+            Err(AppError::General("Stop proxy timed out".to_string()))
+        }
     }
-    result
 }
 
 /// Stop all running proxies.

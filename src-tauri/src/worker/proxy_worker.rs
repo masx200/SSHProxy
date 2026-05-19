@@ -149,20 +149,44 @@ impl ProxyWorker {
     pub async fn stop(&self) -> AppResult<()> {
         tracing::info!(server = %self.server_name, "Stopping proxy worker");
 
-        // Cancel all tasks
+        // Cancel all tasks — accept loops will break on next select! iteration
         self.cancel_token.cancel();
 
         // Stop health checker
         self.health_checker.stop_check_loop();
 
-        // Close listeners
-        *self.socks5_listener.lock().await = None;
-        *self.http_listener.lock().await = None;
+        // Close listeners with timeout (accept loops hold these locks briefly)
+        {
+            let socks5_guard = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.socks5_listener.lock(),
+            ).await;
+            if let Ok(mut guard) = socks5_guard {
+                *guard = None;
+            } else {
+                tracing::warn!(server = %self.server_name, "Timed out waiting for socks5 listener lock");
+            }
+        }
+        {
+            let http_guard = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.http_listener.lock(),
+            ).await;
+            if let Ok(mut guard) = http_guard {
+                *guard = None;
+            } else {
+                tracing::warn!(server = %self.server_name, "Timed out waiting for http listener lock");
+            }
+        }
 
-        // Disconnect SSH
-        self.ssh_client.disconnect().await.ok();
+        // Disconnect SSH (with timeout to avoid hanging)
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.ssh_client.disconnect(),
+        ).await;
 
         self.set_state(ProxyWorkerState::Disconnected);
+        tracing::info!(server = %self.server_name, "Proxy worker stopped");
         Ok(())
     }
 

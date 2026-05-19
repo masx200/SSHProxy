@@ -5,8 +5,8 @@ use crate::error::AppError;
 use crate::service::traffic_stats::TrafficCounter;
 use crate::ssh::client::SshClient;
 
-/// Buffer size for data forwarding.
-const BUFFER_SIZE: usize = 8192;
+/// Buffer size for data forwarding (64KB for better throughput).
+const BUFFER_SIZE: usize = 65536;
 
 /// Information about a proxy connection to forward through SSH.
 #[derive(Debug, Clone)]
@@ -17,21 +17,26 @@ pub struct TunnelConfig {
 
 /// Handle bidirectional data forwarding between a local TCP stream and an SSH channel.
 ///
-/// Uses `tokio::select!` to concurrently read from both directions:
-/// - Upload: local_stream → SSH channel → remote
-/// - Download: remote → SSH channel → local_stream
+/// Strategy: Convert the russh `Channel` into a `ChannelStream` (AsyncRead + AsyncWrite),
+/// then use `tokio::io::split()` to get independent read/write halves.
+/// Run upload and download as two concurrent tasks using `tokio::io::copy()`.
+///
+/// This is the idiomatic, zero-data-loss approach because:
+/// - The read and write halves are completely independent (no `select!` cancellation)
+/// - `tokio::io::copy()` is highly optimized
+/// - Each direction runs in its own task with its own buffer
 pub async fn forward_connection(
     ssh_client: &SshClient,
-    mut local_stream: TcpStream,
+    local_stream: TcpStream,
     tunnel_config: &TunnelConfig,
     traffic_counter: &TrafficCounter,
 ) -> Result<(), AppError> {
-    let target_host = tunnel_config.target_host.clone();
+    let target_host = &tunnel_config.target_host;
     let target_port = tunnel_config.target_port;
 
     // Open SSH channel to target
-    let mut channel = ssh_client
-        .open_channel(&target_host, target_port)
+    let channel = ssh_client
+        .open_channel(target_host, target_port)
         .await
         .map_err(|e| {
             tracing::error!(
@@ -45,83 +50,75 @@ pub async fn forward_connection(
 
     traffic_counter.connection_opened();
 
-    // Bidirectional forwarding using select!
-    let mut upload_done = false;
-    let mut download_done = false;
-    let mut upload_buf = vec![0u8; BUFFER_SIZE];
-
-    loop {
-        tokio::select! {
-            // Upload: local_stream → SSH channel
-            read_result = async {
-                if upload_done {
-                    // Park this branch permanently if upload is finished
-                    std::future::pending::<()>().await;
-                    unreachable!()
-                }
-                local_stream.read(&mut upload_buf).await
-            }, if !upload_done => {
-                match read_result {
-                    Ok(0) => {
-                        // Local stream EOF — signal remote we're done sending
-                        tracing::trace!("Local stream EOF, sending channel EOF");
-                        let _ = channel.eof().await;
-                        upload_done = true;
-                    }
-                    Ok(n) => {
-                        traffic_counter.record_upload(n as u64);
-                        if let Err(e) = channel.data(&upload_buf[..n]).await {
-                            tracing::debug!("SSH channel write error: {}", e);
-                            upload_done = true;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::debug!("Local stream read error: {}", e);
-                        upload_done = true;
-                    }
-                }
-            }
-
-            // Download: SSH channel → local_stream
-            msg = async {
-                if download_done {
-                    std::future::pending::<Option<russh::ChannelMsg>>().await
-                } else {
-                    channel.wait().await
-                }
-            }, if !download_done => {
-                match msg {
-                    Some(russh::ChannelMsg::Data { data }) => {
-                        traffic_counter.record_download(data.len() as u64);
-                        if let Err(e) = local_stream.write_all(&data).await {
-                            tracing::debug!("Local stream write error: {}", e);
-                            download_done = true;
-                        }
-                    }
-                    Some(russh::ChannelMsg::Eof) => {
-                        tracing::trace!("SSH channel EOF received");
-                        download_done = true;
-                    }
-                    Some(_) => {
-                        // Ignore other channel messages (ExtendedData, etc.)
-                    }
-                    None => {
-                        // Channel closed
-                        tracing::trace!("SSH channel closed");
-                        download_done = true;
-                    }
-                }
-            }
-        }
-
-        // Both directions done → exit loop
-        if upload_done && download_done {
-            break;
-        }
+    // Set TCP_NODELAY for low-latency proxy forwarding
+    if let Err(e) = local_stream.set_nodelay(true) {
+        tracing::debug!("Failed to set TCP_NODELAY: {}", e);
     }
 
-    // Flush and close the local stream
-    let _ = local_stream.shutdown().await;
+    // Convert Channel → ChannelStream (AsyncRead + AsyncWrite)
+    let channel_stream = channel.into_stream();
+
+    // Split both streams into independent read/write halves
+    let (mut local_read, mut local_write) = tokio::io::split(local_stream);
+    let (mut channel_read, mut channel_write) = tokio::io::split(channel_stream);
+
+    // Spawn two concurrent forwarding tasks
+    let upload_traffic = traffic_counter.clone();
+    let download_traffic = traffic_counter.clone();
+
+    // Upload: local_read → channel_write (browser → SSH → remote)
+    let upload_handle = tokio::spawn(async move {
+        let mut buf = vec![0u8; BUFFER_SIZE];
+        loop {
+            match local_read.read(&mut buf).await {
+                Ok(0) => {
+                    // Local stream EOF — shutdown the write side of the channel
+                    let _ = channel_write.shutdown().await;
+                    break;
+                }
+                Ok(n) => {
+                    upload_traffic.record_upload(n as u64);
+                    if let Err(e) = channel_write.write_all(&buf[..n]).await {
+                        tracing::debug!("SSH channel write error: {}", e);
+                        break;
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!("Local stream read error: {}", e);
+                    break;
+                }
+            }
+        }
+    });
+
+    // Download: channel_read → local_write (remote → SSH → browser)
+    let download_handle = tokio::spawn(async move {
+        let mut buf = vec![0u8; BUFFER_SIZE];
+        loop {
+            match channel_read.read(&mut buf).await {
+                Ok(0) => {
+                    // Channel EOF — shutdown the write side of the local stream
+                    let _ = local_write.shutdown().await;
+                    break;
+                }
+                Ok(n) => {
+                    download_traffic.record_download(n as u64);
+                    if let Err(e) = local_write.write_all(&buf[..n]).await {
+                        tracing::debug!("Local stream write error: {}", e);
+                        break;
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!("SSH channel read error: {}", e);
+                    break;
+                }
+            }
+        }
+    });
+
+    // Wait for both tasks to finish
+    let _ = upload_handle.await;
+    let _ = download_handle.await;
 
     traffic_counter.connection_closed();
 

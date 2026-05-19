@@ -27,13 +27,14 @@ export function useStopProxy() {
   const removeProxyState = useProxyStore((s) => s.removeProxyState);
   return useMutation({
     mutationFn: stopProxy,
-    onError: (error) => {
+    onError: (error, serverId) => {
       console.error("[useStopProxy] Failed to stop proxy:", error);
+      // Even on error (e.g. WorkerNotRunning), clean up the UI state
+      // so the user isn't stuck with a "Connected" badge they can't clear
+      removeProxyState(serverId);
     },
     onSuccess: (_data, serverId) => {
       console.log("[useStopProxy] Proxy stopped successfully, serverId:", serverId);
-      // Proactively clean up proxy store so UI updates immediately,
-      // even if the Rust event hasn't arrived yet
       removeProxyState(serverId);
     },
   });
