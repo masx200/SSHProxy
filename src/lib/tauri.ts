@@ -29,32 +29,40 @@ export async function deleteServer(id: number) {
 
 // ---- Proxy commands ----
 
-export async function startProxy(server_id: number) {
-  return invoke<void>("start_proxy", { server_id });
+export async function startProxy(serverId: number) {
+  console.log("[tauri] startProxy called with serverId:", serverId);
+  try {
+    const result = await invoke<void>("start_proxy", { serverId });
+    console.log("[tauri] startProxy success:", result);
+    return result;
+  } catch (e) {
+    console.error("[tauri] startProxy error:", e);
+    throw e;
+  }
 }
 
-export async function stopProxy(server_id: number) {
-  return invoke<void>("stop_proxy", { server_id });
+export async function stopProxy(serverId: number) {
+  return invoke<void>("stop_proxy", { serverId });
 }
 
 export async function stopAllProxies() {
   return invoke<void>("stop_all_proxies");
 }
 
-export async function getProxyState(server_id: number) {
-  return invoke<import("./constants").ProxyWorkerState>("get_proxy_state", { server_id });
+export async function getProxyState(serverId: number) {
+  return invoke<import("./constants").ProxyWorkerState>("get_proxy_state", { serverId });
 }
 
 export async function getAllProxyStates() {
   return invoke<Record<number, import("./constants").ProxyWorkerState>>("get_all_proxy_states");
 }
 
-export async function getTraffic(server_id: number) {
-  return invoke<import("./constants").TrafficSnapshot>("get_traffic", { server_id });
+export async function getTraffic(serverId: number) {
+  return invoke<import("./constants").TrafficSnapshot>("get_traffic", { serverId });
 }
 
-export async function failoverProxy(server_id: number) {
-  return invoke<void>("failover_proxy", { server_id });
+export async function failoverProxy(serverId: number) {
+  return invoke<void>("failover_proxy", { serverId });
 }
 
 // ---- Settings commands ----
@@ -69,8 +77,8 @@ export async function saveSettings(settings: import("./constants").AppSettings) 
 
 // ---- Connectivity commands ----
 
-export async function testConnectivity(server_id: number) {
-  return invoke<import("./constants").ConnectivityResult>("test_connectivity", { server_id });
+export async function testConnectivity(serverId: number) {
+  return invoke<import("./constants").ConnectivityResult>("test_connectivity", { serverId });
 }
 
 // ============================================================

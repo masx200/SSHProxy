@@ -13,6 +13,12 @@ import type { ProxyWorkerState } from "@/lib/constants";
 export function useStartProxy() {
   return useMutation({
     mutationFn: startProxy,
+    onError: (error) => {
+      console.error("[useStartProxy] Failed to start proxy:", error);
+    },
+    onSuccess: () => {
+      console.log("[useStartProxy] Proxy started successfully");
+    },
   });
 }
 
@@ -20,6 +26,9 @@ export function useStartProxy() {
 export function useStopProxy() {
   return useMutation({
     mutationFn: stopProxy,
+    onError: (error) => {
+      console.error("[useStopProxy] Failed to stop proxy:", error);
+    },
   });
 }
 

@@ -2,6 +2,17 @@
 
 use tauri::Manager;
 
+/// Initialize tracing subscriber for debug output.
+fn init_tracing() {
+    use tracing_subscriber::EnvFilter;
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+}
+
 mod commands;
 mod crypto;
 mod db;
@@ -19,6 +30,7 @@ use service::traffic_stats::TrafficStatsService;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_tracing();
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
@@ -30,6 +42,7 @@ pub fn run() {
             std::fs::create_dir_all(&app_data_dir)
                 .expect("Failed to create app data directory");
 
+            tracing::info!("SSHProxy starting, app_data_dir: {:?}", app_data_dir);
             let db_path = app_data_dir.join("sshproxy.db");
             let db = db::repository::DbRepository::new(&db_path)
                 .expect("Failed to initialize database");

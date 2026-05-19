@@ -18,7 +18,13 @@ pub async fn start_proxy(
     server_mgr: State<'_, ServerMgr>,
     server_id: u64,
 ) -> AppResult<()> {
-    proxy_mgr.start_proxy(server_id, &server_mgr).await
+    tracing::info!(server_id, "start_proxy command received");
+    let result = proxy_mgr.start_proxy(server_id, &server_mgr).await;
+    match &result {
+        Ok(()) => tracing::info!(server_id, "start_proxy command succeeded"),
+        Err(e) => tracing::error!(server_id, error = %e, "start_proxy command failed"),
+    }
+    result
 }
 
 /// Stop a proxy for the given server.
