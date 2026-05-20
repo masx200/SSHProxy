@@ -1,39 +1,120 @@
 # SSHProxy
 
-#### 介绍
-{**以下是 Gitee 平台说明，您可以替换此简介**
-Gitee 是 OSCHINA 推出的基于 Git 的代码托管平台（同时支持 SVN）。专为开发者提供稳定、高效、安全的云端软件开发协作平台
-无论是个人、团队、或是企业，都能够用 Gitee 实现代码托管、项目管理、协作开发。企业项目请看 [https://gitee.com/enterprises](https://gitee.com/enterprises)}
+将 SSH 服务器转换为本地 SOCKS5 / HTTP 代理的桌面工具，基于 Python + CustomTkinter + Paramiko 构建。
 
-#### 软件架构
-软件架构说明
+## 功能特性
 
+- **SSH → SOCKS5/HTTP 代理**：一键将远程 SSH 服务器转换为本地代理
+- **多服务器管理**：同时配置多个 SSH 服务器，随时切换
+- **自动重连**：连接中断后自动重连，无需手动干预
+- **实时流量监控**：显示上传/下载速度和累计流量
+- **密码加密存储**：使用 AES-256-GCM 加密密码，信息安全
+- **TCP 性能优化**：启用 TCP_NODELAY，降低延迟，提升代理速度
+- **SSH 心跳保活**：自动发送心跳包，防止 VPS 空闲断连
+- **连接诊断**：内置诊断工具，快速排查连接问题
 
-#### 安装教程
+## 安装运行
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+### 方式一：直接运行源码（开发/测试）
 
-#### 使用说明
+```bash
+# 安装依赖
+pip install -r requirements.txt
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+# 运行
+python main.py
+```
 
-#### 参与贡献
+### 方式二：使用打包 exe（推荐）
 
-1.  Fork 本仓库
-2.  新建 Feat_xxx 分支
-3.  提交代码
-4.  新建 Pull Request
+1. 从 [Releases](https://gitee.com/iot-guoke/SSHProxy/releases) 页面下载最新版本的 `SSHProxy_v2.1.17.exe`
+2. 双击运行即可，无需安装 Python
 
+### Linux 环境
 
-#### 特技
+```bash
+pip install -r requirements-linux.txt
+python main.py
+```
 
-1.  使用 Readme\_XXX.md 来支持不同的语言，例如 Readme\_en.md, Readme\_zh.md
-2.  Gitee 官方博客 [blog.gitee.com](https://blog.gitee.com)
-3.  你可以 [https://gitee.com/explore](https://gitee.com/explore) 这个地址来了解 Gitee 上的优秀开源项目
-4.  [GVP](https://gitee.com/gvp) 全称是 Gitee 最有价值开源项目，是综合评定出的优秀开源项目
-5.  Gitee 官方提供的使用手册 [https://gitee.com/help](https://gitee.com/help)
-6.  Gitee 封面人物是一档用来展示 Gitee 会员风采的栏目 [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+## 使用说明
+
+### 1. 添加服务器
+
+1. 点击左侧「+ 添加」按钮
+2. 填写服务器信息：
+   - **名称**：给服务器起个名字（如「美国 VPS」）
+   - **IP 地址**：SSH 服务器 IP 或域名
+   - **端口**：SSH 端口（默认 22）
+   - **用户名**：SSH 登录用户名（如 `root`）
+   - **密码**：SSH 登录密码（自动加密保存）
+   - **代理端口**：本地 SOCKS5/HTTP 代理监听端口（默认 1080）
+3. 点击「保存」
+
+### 2. 连接到代理
+
+1. 在左侧服务器列表中，选中要连接的服务器
+2. 点击「连接」按钮（或双击服务器卡片）
+3. 连接成功后，右侧仪表盘会显示实时流量信息
+4. 本地代理已启动，SOCKS5 地址为 `127.0.0.1:代理端口`
+
+### 3. 使用代理
+
+连接成功后，在浏览器或应用中配置代理：
+
+- **SOCKS5 代理**：`127.0.0.1:1080`（端口为配置的代理端口）
+- **HTTP 代理**：`127.0.0.1:1080`
+
+以 Windows 设置代理为例：
+> 设置 → 网络和 Internet → 代理 → 手动设置代理 → 填写 127.0.0.1 和端口
+
+### 4. 断开连接
+
+点击右侧仪表盘的「断开连接」按钮，或选中服务器后点击「断开」。
+
+### 5. 编辑/删除服务器
+
+- **编辑**：选中服务器 → 点击「编辑」按钮 → 修改信息 → 保存
+- **删除**：选中服务器 → 点击「删除」按钮 → 确认
+
+### 6. 设置
+
+点击右上角「设置」按钮，可以配置：
+- 心跳间隔（默认 15 秒）
+- 重连参数
+- 其他高级选项
+
+## 常见问题
+
+**Q：连接失败怎么办？**
+- 检查 IP、端口、用户名、密码是否正确
+- 确认 VPS 的 SSH 服务正在运行
+- 检查防火墙是否允许 SSH 端口
+- 点击「诊断」按钮查看详细错误信息
+
+**Q：代理速度慢？**
+- SSHProxy 已启用 TCP_NODELAY 优化
+- 速度主要取决于 VPS 到目标网站的延迟和带宽
+
+**Q：为什么会自动断开？**
+- VPS 可能配置了空闲超时，SSHProxy 会自动重连
+- 心跳保活功能会定期发送数据包防止超时
+
+**Q：密码安全吗？**
+- 密码使用 AES-256-GCM 加密后存储在本地数据库中
+- 即使数据库文件被复制，没有密钥也无法解密密码
+
+## 技术栈
+
+- **Python 3.10+**
+- **CustomTkinter**：现代化 GUI
+- **Paramiko**：SSH 协议库
+- **SQLite**：本地数据存储
+
+## 开源协议
+
+MIT License
+
+## 更新日志
+
+详见 [Releases](https://gitee.com/iot-guoke/SSHProxy/releases) 页面。

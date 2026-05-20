@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyz
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+*.manifest
+*.spec
+
+# 日志和数据库
+*.log
+*.db-journal
+*.db-wal
+
+# 敏感/本地配置
+settings.json
+servers.db
+sshproxy.db
+config_local.py
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 打包输出
+*.exe
+*.msi
+*.zip
+*.tar.gz
+dist/**
+build/**
+
+# workbuddy
+.workbuddy/
+*.md.bak
+
+# 临时文件
+diagnose_results.json
+task-*.md
+ARTIFACT.md
+deliverables/
